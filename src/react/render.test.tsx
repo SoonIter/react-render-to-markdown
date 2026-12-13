@@ -25,6 +25,49 @@ describe('renderToMarkdownString', () => {
       ),
     ).toMatchInlineSnapshot(`"**foo**bar"`);
   });
+  it('escapes pipes in table cells without doubling existing escapes', async () => {
+    expect(
+      await renderToMarkdownString(
+        <table>
+          <thead>
+            <tr>
+              <th>op|name</th>
+              <th>
+                <code>type|meaning</code>
+              </th>
+            </tr>
+          </thead>
+          <tbody>
+            <tr>
+              <td>
+                <code>a|b</code>
+              </td>
+              <td>or</td>
+            </tr>
+            <tr>
+              <td>a|b||c</td>
+              <td>
+                <strong>{'a\\|b'}</strong>
+              </td>
+            </tr>
+            <tr>
+              <td>{'a\\\\|b'}</td>
+              <td>
+                <code>{'a\\\\|b'}</code>
+              </td>
+            </tr>
+          </tbody>
+        </table>,
+      ),
+    ).toBe(
+      '| op\\|name | `type\\|meaning` |\n' +
+        '| --- | --- |\n' +
+        '| `a\\|b` | or |\n' +
+        '| a\\|b\\|\\|c | **a\\|b** |\n' +
+        '| a\\\\\\|b | `a\\\\\\|b` |\n\n',
+    );
+  });
+
   it('renders header and paragraph', async () => {
     const Comp1 = ({ children }: { children?: ReactNode }) => {
       const [count, setCount] = useState(1);

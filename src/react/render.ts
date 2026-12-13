@@ -326,7 +326,13 @@ function toMarkdown(root: MarkdownNode): string {
     case 'tr': {
       const cells = children
         .filter((child): child is MarkdownNode => child instanceof MarkdownNode)
-        .map((cell) => toMarkdown(cell).trim());
+        .map((cell) =>
+          toMarkdown(cell)
+            .trim()
+            .replace(/\\[\s\S]|\|/g, (match) =>
+              match === '|' ? '\\|' : match,
+            ),
+        );
 
       // If it's a header row, add separator
       if (root.parent && root.parent.type === 'thead') {
