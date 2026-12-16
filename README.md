@@ -118,6 +118,8 @@ For languages that may contain triple backticks (like `markdown`, `mdx`, `md`), 
 
 Any unrecognized elements (e.g. `<div>`, `<span>`, `<section>`) render their children as-is, acting as transparent wrappers.
 
+GFM treats a backslash before a pipe as a table escape, even in inline code. Inline code with an odd number of literal backslashes immediately before a pipe can therefore lose one backslash in the rendered table.
+
 ## How It Works
 
 1. **Custom React Reconciler** — Uses `react-reconciler` to build a lightweight tree of `MarkdownNode` objects from your React element tree.
