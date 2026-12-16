@@ -1,4 +1,6 @@
 import { setImmediate } from 'node:timers/promises';
+import { micromark } from 'micromark';
+import { gfmTable, gfmTableHtml } from 'micromark-extension-gfm-table';
 import React, {
   type ReactNode,
   createContext,
@@ -25,6 +27,88 @@ describe('renderToMarkdownString', () => {
       ),
     ).toMatchInlineSnapshot(`"**foo**bar"`);
   });
+  it('preserves pipes and following cells in GFM tables', async () => {
+    const markdown = await renderToMarkdownString(
+      <table>
+        <thead>
+          <tr>
+            <th>op|name</th>
+            <th>
+              <code>type|meaning</code>
+            </th>
+          </tr>
+        </thead>
+        <tbody>
+          <tr>
+            <td>
+              <code>a|b</code>
+            </td>
+            <td>or</td>
+          </tr>
+          <tr>
+            <td>a|b||c</td>
+            <td>
+              <strong>
+                {'a\\'}
+                <span>|b</span>
+              </strong>
+            </td>
+          </tr>
+          <tr>
+            <td>{'a\\\\|b'}</td>
+            <td>
+              <code>{'a\\\\|b'}</code>
+            </td>
+          </tr>
+          <tr>
+            <td>
+              <a href="/a|b">a|b</a>
+            </td>
+            <td>
+              <img src="/a|b.png" alt="a|b" />
+            </td>
+          </tr>
+        </tbody>
+      </table>,
+    );
+
+    expect(markdown).toContain('| [a\\|b](/a%7Cb) | ![a\\|b](/a%7Cb.png) |');
+    expect(
+      micromark(markdown, {
+        extensions: [gfmTable()],
+        htmlExtensions: [gfmTableHtml()],
+      }),
+    ).toMatchInlineSnapshot(`
+      "<table>
+      <thead>
+      <tr>
+      <th>op|name</th>
+      <th><code>type|meaning</code></th>
+      </tr>
+      </thead>
+      <tbody>
+      <tr>
+      <td><code>a|b</code></td>
+      <td>or</td>
+      </tr>
+      <tr>
+      <td>a|b||c</td>
+      <td><strong>a|b</strong></td>
+      </tr>
+      <tr>
+      <td>a\\|b</td>
+      <td><code>a\\\\|b</code></td>
+      </tr>
+      <tr>
+      <td><a href="/a%7Cb">a|b</a></td>
+      <td><img src="/a%7Cb.png" alt="a|b" /></td>
+      </tr>
+      </tbody>
+      </table>
+      "
+    `);
+  });
+
   it('renders header and paragraph', async () => {
     const Comp1 = ({ children }: { children?: ReactNode }) => {
       const [count, setCount] = useState(1);

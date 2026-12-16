@@ -200,14 +200,48 @@ function getBlockSeparator(
   return '\n\n';
 }
 
-function childToMarkdown(child: MarkdownNode | TextNode): string {
-  if (child instanceof TextNode) {
-    return child.text;
-  }
-  return toMarkdown(child);
+function escapeTablePipes(text: string, afterBackslash = false): string {
+  return text.replace(/\\+\|?|\|/g, (match, offset: number) => {
+    if (!match.endsWith('|')) {
+      return match;
+    }
+
+    const backslashes =
+      match.length - 1 + Number(offset === 0 && afterBackslash);
+    return backslashes % 2 === 0 ? `${match.slice(0, -1)}\\|` : match;
+  });
 }
 
-function renderChildren(root: MarkdownNode): string {
+function endsWithUnpairedBackslash(
+  text: string,
+  afterBackslash: boolean,
+): boolean {
+  let index = text.length;
+  while (index > 0 && text[index - 1] === '\\') {
+    index--;
+  }
+
+  return (
+    (text.length - index + Number(index === 0 && afterBackslash)) % 2 === 1
+  );
+}
+
+function childToMarkdown(
+  child: MarkdownNode | TextNode,
+  tableCellBackslash?: boolean,
+): string {
+  if (child instanceof TextNode) {
+    return tableCellBackslash === undefined
+      ? child.text
+      : escapeTablePipes(child.text, tableCellBackslash);
+  }
+  return toMarkdown(child, tableCellBackslash);
+}
+
+function renderChildren(
+  root: MarkdownNode,
+  tableCellBackslash?: boolean,
+): string {
   const { children } = root;
 
   if (children.length === 0) {
@@ -218,9 +252,11 @@ function renderChildren(root: MarkdownNode): string {
   const parts: string[] = [];
   let previousChild: MarkdownNode | TextNode | undefined;
   let previousMarkdown = '';
+  // Carry an unfinished escape across adjacent text and transparent wrappers.
+  let afterBackslash = tableCellBackslash;
 
   for (const child of children) {
-    const markdown = childToMarkdown(child);
+    const markdown = childToMarkdown(child, afterBackslash);
     const separator =
       shouldSeparateBlocks && previousChild
         ? getBlockSeparator(previousChild, child, previousMarkdown, markdown)
@@ -233,6 +269,12 @@ function renderChildren(root: MarkdownNode): string {
     parts.push(markdown);
 
     if (markdown.length > 0) {
+      if (afterBackslash !== undefined) {
+        afterBackslash = endsWithUnpairedBackslash(
+          markdown,
+          afterBackslash && !separator,
+        );
+      }
       previousChild = child;
       previousMarkdown = markdown;
     }
@@ -242,11 +284,14 @@ function renderChildren(root: MarkdownNode): string {
 }
 
 // Convert node tree to Markdown string
-function toMarkdown(root: MarkdownNode): string {
+function toMarkdown(root: MarkdownNode, tableCellBackslash?: boolean): string {
   const { type, props, children } = root;
+  // Undefined means outside a cell. Inside a cell the boolean carries escape parity.
+  const inTableCell = tableCellBackslash !== undefined;
 
   // Get children's Markdown lazily so ignored nodes do not serialize children.
-  const getChildrenMarkdown = () => renderChildren(root);
+  const getChildrenMarkdown = () =>
+    renderChildren(root, inTableCell ? false : undefined);
 
   // Generate corresponding Markdown based on element type
   switch (type) {
@@ -272,13 +317,16 @@ function toMarkdown(root: MarkdownNode): string {
     case 'em':
     case 'i':
       return `*${getChildrenMarkdown()}*`;
-    case 'code':
+    case 'code': {
+      const content = renderChildren(root);
       // When <code> is nested inside <pre>, it represents the code block body,
       // so we must not wrap it with inline backticks (would create nested fences).
       if (root.parent?.type === 'pre') {
-        return getChildrenMarkdown();
+        return content;
       }
-      return `\`${getChildrenMarkdown()}\``;
+      // GFM removes one backslash before a pipe even in a code span.
+      return `\`${inTableCell ? escapeTablePipes(content) : content}\``;
+    }
     case 'pre': {
       const _language =
         props['data-lang'] || props.language || props.lang || '';
@@ -291,10 +339,18 @@ function toMarkdown(root: MarkdownNode): string {
 
       return `\n${block}${language}${title ? ` title=${title}` : ''}\n${getChildrenMarkdown()}\n${block}\n`;
     }
-    case 'a':
-      return `[${getChildrenMarkdown()}](${props.href || '#'})`;
-    case 'img':
-      return `![${props.alt || ''}](${props.src || ''})`;
+    case 'a': {
+      const href = `${props.href || '#'}`;
+      const destination = inTableCell ? href.replaceAll('|', '%7C') : href;
+      return `[${getChildrenMarkdown()}](${destination})`;
+    }
+    case 'img': {
+      const alt = `${props.alt || ''}`;
+      const src = `${props.src || ''}`;
+      const label = inTableCell ? escapeTablePipes(alt) : alt;
+      const destination = inTableCell ? src.replaceAll('|', '%7C') : src;
+      return `![${label}](${destination})`;
+    }
     case 'input':
       if (props.type === 'checkbox') {
         return props.checked || props.defaultChecked ? '[x] ' : '[ ] ';
@@ -326,7 +382,7 @@ function toMarkdown(root: MarkdownNode): string {
     case 'tr': {
       const cells = children
         .filter((child): child is MarkdownNode => child instanceof MarkdownNode)
-        .map((cell) => toMarkdown(cell).trim());
+        .map((cell) => toMarkdown(cell, false).trim());
 
       // If it's a header row, add separator
       if (root.parent && root.parent.type === 'thead') {
@@ -336,11 +392,8 @@ function toMarkdown(root: MarkdownNode): string {
 
       return `| ${cells.join(' | ')} |\n`;
     }
-    case 'th':
-    case 'td':
-      return getChildrenMarkdown();
     default:
-      return getChildrenMarkdown();
+      return renderChildren(root, tableCellBackslash);
   }
 }
 
