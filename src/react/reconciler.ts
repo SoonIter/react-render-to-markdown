@@ -12,6 +12,29 @@ type HostContext = {
   isInsideText: boolean;
 };
 
+type CommitFiber = {
+  tag: number;
+  flags: number;
+  child: CommitFiber | null;
+  sibling: CommitFiber | null;
+};
+
+const CLASS_COMPONENT_TAG = 1;
+const UPDATE_FLAG = 4; // componentDidMount / componentDidUpdate
+const SNAPSHOT_FLAG = 1024; // getSnapshotBeforeUpdate
+
+// Suppress class commit lifecycles (componentDidMount / componentDidUpdate /
+// getSnapshotBeforeUpdate) during static Markdown rendering to match React SSR,
+// while preserving Callback (64) so error boundary reporting still fires.
+function suppressClassCommitLifecycles(fiber: CommitFiber | null): void {
+  for (let node = fiber; node; node = node.sibling) {
+    if (node.tag === CLASS_COMPONENT_TAG) {
+      node.flags &= ~(UPDATE_FLAG | SNAPSHOT_FLAG);
+    }
+    suppressClassCommitLifecycles(node.child);
+  }
+}
+
 // Text node class
 export class TextNode {
   public text: string;
@@ -32,6 +55,7 @@ export class MarkdownNode {
   public props: Record<string, unknown>;
   public children: (MarkdownNode | TextNode)[];
   public parent?: MarkdownNode;
+  public renderRoot?: { current: { alternate: CommitFiber | null } };
 
   constructor(type: string, props: Record<string, unknown> = {}) {
     this.type = type;
@@ -223,7 +247,10 @@ const hostConfig: createReconciler.HostConfig<
   getPublicInstance(instance: MarkdownNode | TextNode) {
     return instance;
   },
-  prepareForCommit(_containerInfo: MarkdownNode): null {
+  prepareForCommit(containerInfo: MarkdownNode): null {
+    suppressClassCommitLifecycles(
+      containerInfo.renderRoot?.current.alternate ?? null,
+    );
     return null;
   },
   resetAfterCommit(_containerInfo: MarkdownNode): void {},

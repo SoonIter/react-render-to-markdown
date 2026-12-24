@@ -350,6 +350,18 @@ export async function renderToMarkdownString(
 ): Promise<string> {
   const container = new MarkdownNode('root');
 
+  let settled = false;
+  let resolveCommit: ((arg: string) => void) | null = null;
+  let rejectCommit: ((error: unknown) => void) | null = null;
+
+  const rejectRender = (error: unknown) => {
+    if (settled) {
+      return;
+    }
+    settled = true;
+    rejectCommit?.(error);
+  };
+
   const root = reconciler.createContainer(
     container,
     1, // tag (ConcurrentRoot = 1)
@@ -360,11 +372,15 @@ export async function renderToMarkdownString(
     (error, info) => {
       if (process.env.DEBUG) {
         console.error('Reconciler Error:', error, info);
-        const message = `Reconciler Error:${error.message}`;
-        throw new Error(message);
       }
+      rejectRender(error);
     }, // onUncaughtError
-    () => {}, // onCaughtError
+    (error, info) => {
+      if (process.env.DEBUG) {
+        console.error('Reconciler Caught Error:', error, info);
+      }
+      rejectRender(error);
+    }, // onCaughtError
     (...args) => {
       if (process.env.DEBUG) {
         console.log('Reconciler onRecoverable Error:', ...args);
@@ -373,22 +389,35 @@ export async function renderToMarkdownString(
     () => {}, // onDefaultTransitionIndicator
   );
 
+  container.renderRoot = root as unknown as MarkdownNode['renderRoot'];
+
   // Intercept the React hooks dispatcher to make useEffect / useLayoutEffect
   // / useInsertionEffect no-ops, matching React Fizz SSR behavior.
   const removeInterceptor = installEffectInterceptor();
 
   try {
     // Set up a promise that resolves when commit completes
-    let resolveCommit: ((arg: string) => void) | null = null;
-    const commitPromise = new Promise<string>((resolve) => {
+    const commitPromise = new Promise<string>((resolve, reject) => {
       resolveCommit = resolve;
+      rejectCommit = reject;
     });
 
     reconciler.updateContainer(element, root, null, () => {
-      // This callback is called after commit
-      if (resolveCommit) {
-        resolveCommit(toMarkdown(container));
-      }
+      // Defer resolution to a microtask so onUncaughtError (which React
+      // invokes synchronously after the commit callback in the same commit
+      // pass) can reject the promise first.
+      queueMicrotask(() => {
+        if (settled) {
+          return;
+        }
+        try {
+          const markdown = toMarkdown(container);
+          settled = true;
+          resolveCommit?.(markdown);
+        } catch (error) {
+          rejectRender(error);
+        }
+      });
     });
 
     return await commitPromise;
