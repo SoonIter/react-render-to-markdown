@@ -40,6 +40,7 @@ jobs:
         run: pnpm install && npx playwright install chromium
 
       - name: Run Lint & Typecheck
+        if: matrix.os == 'ubuntu-latest'
         run: pnpm exec biome check && pnpm exec tsc -p tsconfig.test.json --noEmit
 
       - name: Run Test
