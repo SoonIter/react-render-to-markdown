@@ -46,28 +46,30 @@ function suppressClientCommit(fiber: CommitFiber | null): () => void {
     });
     if (node.tag === 1) {
       node.flags &= ~(4 | 1024); // Class layout lifecycle and snapshot
-      const instance = node.stateNode as Record<string, unknown>;
-      const commitInstance = new Proxy(instance, {
-        get(target, prop) {
-          if (typeof prop === 'string' && clientClassLifecycles.has(prop)) {
-            return undefined;
-          }
-          const value = Reflect.get(target, prop, target);
-          // Error callbacks and any synchronous render retry must retain the
-          // original `this`, including access to private fields.
-          return typeof value === 'function' && prop !== 'constructor'
-            ? value.bind(target)
-            : value;
-        },
-        set(target, prop, value) {
-          return Reflect.set(target, prop, value, target);
-        },
-      });
-      node.stateNode = commitInstance;
-      restorations.push(() => {
-        // Passive deletion may already have detached this Fiber.
-        if (node.stateNode === commitInstance) node.stateNode = instance;
-      });
+      const instance = node.stateNode;
+      if (instance && typeof instance === 'object') {
+        const commitInstance = new Proxy(instance as Record<string, unknown>, {
+          get(target, prop) {
+            if (typeof prop === 'string' && clientClassLifecycles.has(prop)) {
+              return undefined;
+            }
+            const value = Reflect.get(target, prop, target);
+            // Error callbacks and any synchronous render retry must retain the
+            // original `this`, including access to private fields.
+            return typeof value === 'function' && prop !== 'constructor'
+              ? value.bind(target)
+              : value;
+          },
+          set(target, prop, value) {
+            return Reflect.set(target, prop, value, target);
+          },
+        });
+        node.stateNode = commitInstance;
+        restorations.push(() => {
+          // Passive deletion may already have detached this Fiber.
+          if (node.stateNode === commitInstance) node.stateNode = instance;
+        });
+      }
     }
   };
   const traverse = (first: CommitFiber | null) => {

@@ -384,7 +384,18 @@ export async function renderToMarkdownString(
 ): Promise<string> {
   const container = new MarkdownNode('root');
 
+  let settled = false;
+  let resolveCommit: ((arg: string) => void) | null = null;
   let rejectCommit: (error: unknown) => void = noop;
+
+  const rejectRender = (error: unknown) => {
+    if (settled) {
+      return;
+    }
+    settled = true;
+    rejectCommit(error);
+  };
+
   const root = reconciler.createContainer(
     container,
     1, // tag (ConcurrentRoot = 1)
@@ -392,8 +403,18 @@ export async function renderToMarkdownString(
     false, // isStrictMode
     false, // concurrentUpdatesByDefaultOverride
     '', // identifierPrefix
-    (error) => rejectCommit(error), // onUncaughtError
-    (error) => rejectCommit(error), // onCaughtError
+    (error, info) => {
+      if (process.env.DEBUG) {
+        console.error('Reconciler Error:', error, info);
+      }
+      rejectRender(error);
+    }, // onUncaughtError
+    (error, info) => {
+      if (process.env.DEBUG) {
+        console.error('Reconciler Caught Error:', error, info);
+      }
+      rejectRender(error);
+    }, // onCaughtError
     (...args) => {
       if (process.env.DEBUG) {
         console.log('Reconciler onRecoverable Error:', ...args);
@@ -410,24 +431,43 @@ export async function renderToMarkdownString(
 
   try {
     // Set up a promise that resolves when commit completes
-    let resolveCommit: ((arg: string) => void) | null = null;
     const commitPromise = new Promise<string>((resolve, reject) => {
       rejectCommit = reject;
       resolveCommit = resolve;
     });
 
-    const complete = () => {
-      const fiberRoot = root as unknown as {
-        current: { child: PendingFiber | null };
-      };
-      if (hasPendingSuspense(fiberRoot.current.child)) return;
-      const markdown = toMarkdown(container);
-      queueMicrotask(() => resolveCommit?.(markdown));
+    let completionScheduled = false;
+    const scheduleComplete = () => {
+      if (settled || completionScheduled) {
+        return;
+      }
+      completionScheduled = true;
+      // Defer completion to a microtask so onUncaughtError (invoked
+      // synchronously after commit callbacks in the same commit pass)
+      // rejects before serialization runs.
+      queueMicrotask(() => {
+        completionScheduled = false;
+        if (settled) {
+          return;
+        }
+        const fiberRoot = root as unknown as {
+          current: { child: PendingFiber | null };
+        };
+        if (hasPendingSuspense(fiberRoot.current.child)) {
+          return;
+        }
+        try {
+          const markdown = toMarkdown(container);
+          settled = true;
+          resolveCommit?.(markdown);
+        } catch (error) {
+          rejectRender(error);
+        }
+      });
     };
-    container.onCommit = () => queueMicrotask(complete);
-    reconciler.updateContainer(element, root, null, () => {
-      complete();
-    });
+
+    container.onCommit = scheduleComplete;
+    reconciler.updateContainer(element, root, null, scheduleComplete);
 
     return await commitPromise;
   } finally {
