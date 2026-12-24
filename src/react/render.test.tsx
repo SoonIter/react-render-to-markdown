@@ -205,12 +205,14 @@ describe('renderToMarkdownString', () => {
   // dispatcher, so they cannot be intercepted.
 
   it('componentDidMount', async () => {
+    let didMountCalled = false;
     class Base extends React.Component {
       state: Readonly<{ mounted: boolean }> = { mounted: false };
       render(): React.ReactNode {
         return <div>Base {this.state.mounted}</div>;
       }
       componentDidMount(): void {
+        didMountCalled = true;
         window.location.assign('about:blank');
         this.setState({ mounted: true });
       }
@@ -219,6 +221,7 @@ describe('renderToMarkdownString', () => {
     expect(await renderToMarkdownString(<Base />)).toMatchInlineSnapshot(
       `"Base "`,
     );
+    expect(didMountCalled).toBe(false);
   });
 
   it('text-indent of code', async () => {
@@ -319,19 +322,6 @@ describe('renderToMarkdownString - styles', () => {
 
 describe('renderToMarkdownString - effects never execute (SSR behavior)', () => {
   it('useSyncExternalStore requires a server snapshot', async () => {
-    const errors: Error[] = [];
-    class Boundary extends React.Component<{ children: ReactNode }> {
-      state = { failed: false };
-      static getDerivedStateFromError() {
-        return { failed: true };
-      }
-      componentDidCatch(error: Error) {
-        errors.push(error);
-      }
-      render() {
-        return this.state.failed ? null : this.props.children;
-      }
-    }
     const Comp = () => {
       const value = useSyncExternalStore(
         () => () => {},
@@ -340,13 +330,9 @@ describe('renderToMarkdownString - effects never execute (SSR behavior)', () => 
       return <p>{value}</p>;
     };
 
-    await renderToMarkdownString(
-      <Boundary>
-        <Comp />
-      </Boundary>,
+    await expect(renderToMarkdownString(<Comp />)).rejects.toThrow(
+      'Missing getServerSnapshot',
     );
-    expect(errors).toHaveLength(1);
-    expect(errors[0].message).toContain('Missing getServerSnapshot');
   });
 
   it('useSyncExternalStore reads the server snapshot without subscribing', async () => {
@@ -597,5 +583,110 @@ describe('renderToMarkdownString - effects never execute (SSR behavior)', () => 
 
     await renderToMarkdownString(<Comp count={42} />);
     expect(effectLog).toEqual([]);
+  });
+});
+
+describe('renderToMarkdownString - render errors', () => {
+  it('rejects with the original error when a component throws without an error boundary', async () => {
+    const originalError = new Error('Uncaught render error');
+    const Broken = (): ReactNode => {
+      throw originalError;
+    };
+
+    await expect(renderToMarkdownString(<Broken />)).rejects.toBe(
+      originalError,
+    );
+  });
+
+  it('rejects with the original error even when wrapped in a class error boundary', async () => {
+    const originalError = new Error('Caught render error');
+    const Broken = (): ReactNode => {
+      throw originalError;
+    };
+
+    class Boundary extends React.Component<{ children: ReactNode }> {
+      state = { failed: false };
+      static getDerivedStateFromError() {
+        return { failed: true };
+      }
+      componentDidCatch() {}
+      render() {
+        return this.state.failed ? <p>Fallback</p> : this.props.children;
+      }
+    }
+
+    await expect(
+      renderToMarkdownString(
+        <Boundary>
+          <Broken />
+        </Boundary>,
+      ),
+    ).rejects.toBe(originalError);
+  });
+
+  it('rejects with non-Error thrown values', async () => {
+    const ThrowString = (): ReactNode => {
+      throw 'string render error';
+    };
+    const ThrowNull = (): ReactNode => {
+      throw null;
+    };
+
+    await expect(renderToMarkdownString(<ThrowString />)).rejects.toBe(
+      'string render error',
+    );
+    await expect(renderToMarkdownString(<ThrowNull />)).rejects.toBeNull();
+  });
+
+  it('rejects when an error boundary fallback itself throws', async () => {
+    const fallbackError = new Error('Fallback render error');
+    const Broken = (): ReactNode => {
+      throw new Error('Initial render error');
+    };
+
+    class ThrowingBoundary extends React.Component<{ children: ReactNode }> {
+      state = { failed: false };
+      static getDerivedStateFromError() {
+        return { failed: true };
+      }
+      componentDidCatch() {}
+      render() {
+        if (this.state.failed) {
+          throw fallbackError;
+        }
+        return this.props.children;
+      }
+    }
+
+    await expect(
+      renderToMarkdownString(
+        <ThrowingBoundary>
+          <Broken />
+        </ThrowingBoundary>,
+      ),
+    ).rejects.toBe(fallbackError);
+  });
+
+  it('isolates rejections during concurrent renders and restores hook interception', async () => {
+    const boom = new Error('Concurrent failure');
+    const Broken = (): ReactNode => {
+      throw boom;
+    };
+    const Healthy = () => {
+      useEffect(() => {
+        throw new Error('Effect must not run');
+      }, []);
+      return <p>Healthy</p>;
+    };
+
+    const [failed, succeeded] = await Promise.allSettled([
+      renderToMarkdownString(<Broken />),
+      renderToMarkdownString(<Healthy />),
+    ]);
+
+    expect(failed).toEqual({ status: 'rejected', reason: boom });
+    expect(succeeded).toEqual({ status: 'fulfilled', value: 'Healthy\n\n' });
+    // Subsequent render continues working normally.
+    expect(await renderToMarkdownString(<Healthy />)).toBe('Healthy\n\n');
   });
 });
