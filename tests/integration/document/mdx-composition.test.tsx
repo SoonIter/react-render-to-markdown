@@ -12,7 +12,7 @@ import React, {
 } from 'react';
 import { renderToString } from 'react-dom/server';
 import { describe, expect, it } from 'vitest';
-import { renderToMarkdownString } from '../../src/index';
+import { renderToMarkdownString } from '../../../src/index';
 
 describe('Integration - realistic document rendering and concurrency', () => {
   it('renders a complex MDX-like page combining Context, external store, Suspense, code blocks, tables, and task lists without client side effects', async () => {
